@@ -1,0 +1,21 @@
+#include rclcpprclcpp.hpp
+#include sensor_msgsmsglaser_scan.hpp
+
+class SlamNode  public rclcppNode
+{
+public
+    SlamNode()  Node(slam_node)
+    {
+        sub_ = create_subscriptionsensor_msgsmsgLaserScan(
+            scan, 10,
+            stdbind(&SlamNodecb, this, stdplaceholders_1));
+    }
+
+    void cb(const sensor_msgsmsgLaserScanSharedPtr msg)
+    {
+        RCLCPP_INFO(get_logger(), scan size %ld, msg-ranges.size());
+    }
+
+private
+    rclcppSubscriptionsensor_msgsmsgLaserScanSharedPtr sub_;
+};

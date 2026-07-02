@@ -1,0 +1,160 @@
+import cv2
+import face_recognition
+import torch
+import socket
+import numpy as np
+
+# =========================
+# ROS通信（发送给PSoC）
+# =========================
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+ROBOT_IP = "192.168.1.100"
+ROBOT_PORT = 8888
+
+
+def send_to_robot(vx, vy, w, yaw, pitch):
+    msg = f"{vx},{vy},{w},{yaw},{pitch}\n"
+    sock.sendto(msg.encode(), (ROBOT_IP, ROBOT_PORT))
+
+
+# =========================
+# YOLO人体检测
+# =========================
+model = torch.hub.load('ultralytics/yolov5', 'yolov5n')
+
+
+def detect_person(frame):
+    results = model(frame)
+    persons = []
+
+    for *box, conf, cls in results.xyxy[0]:
+        label = model.names[int(cls)]
+
+        if label == "person":
+            x1, y1, x2, y2 = map(int, box)
+            persons.append((x1, y1, x2, y2, float(conf)))
+
+    return persons
+
+
+# =========================
+# 人脸识别（特征匹配）
+# =========================
+known_image = face_recognition.load_image_file("target.jpg")
+known_encoding = face_recognition.face_encodings(known_image)[0]
+
+
+def face_recog(frame):
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    locations = face_recognition.face_locations(rgb)
+    encodings = face_recognition.face_encodings(rgb, locations)
+
+    results = []
+
+    for (top, right, bottom, left), enc in zip(locations, encodings):
+        match = face_recognition.compare_faces([known_encoding], enc)
+        label = "Unknown"
+
+        if match[0]:
+            label = "Target"
+
+        results.append((left, top, right, bottom, label))
+
+    return results
+
+
+# =========================
+# 云台控制算法
+# =========================
+def compute_gimbal(x_center, frame_w):
+    error = x_center - frame_w / 2
+
+    yaw = 90 + error * 0.05
+    pitch = 90
+
+    return yaw, pitch
+
+
+# =========================
+# 主系统
+# =========================
+cap = cv2.VideoCapture(0)
+
+vx, vy, w = 0, 0, 0
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        break
+
+    h, w_frame = frame.shape[:2]
+
+    # =========================
+    # 1. 人体检测
+    # =========================
+    persons = detect_person(frame)
+
+    # =========================
+    # 2. 人脸识别
+    # =========================
+    faces = face_recog(frame)
+
+    # =========================
+    # 3. 云台控制变量
+    # =========================
+    yaw, pitch = 90, 90
+
+    # =========================
+    # 4. 处理人体目标
+    # =========================
+    for (x1, y1, x2, y2, conf) in persons:
+
+        cx = (x1 + x2) // 2
+
+        yaw, pitch = compute_gimbal(cx, w_frame)
+
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+
+        cv2.putText(frame,
+                    f"Person {conf:.2f}",
+                    (x1, y1 - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5,
+                    (0, 255, 0), 2)
+
+    # =========================
+    # 5. 人脸识别显示
+    # =========================
+    for (l, t, r, b, label) in faces:
+
+        color = (0, 255, 255) if label == "Target" else (255, 0, 0)
+
+        cv2.rectangle(frame, (l, t), (r, b), color, 2)
+
+        cv2.putText(frame,
+                    label,
+                    (l, t - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    color, 2)
+
+    # =========================
+    # 6. 发送控制给机器人
+    # =========================
+    send_to_robot(
+        vx, vy, w,
+        yaw,
+        pitch
+    )
+
+    # =========================
+    # 7. 显示画面
+    # =========================
+    cv2.imshow("AI Robot System", frame)
+
+    if cv2.waitKey(1) == 27:
+        break
+
+cap.release()
+cv2.destroyAllWindows()
